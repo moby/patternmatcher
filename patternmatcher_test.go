@@ -416,6 +416,7 @@ var matchTests = []matchTest{
 	{"a*", "a", true, nil},
 	{"a*", "abc", true, nil},
 	{"a*", "ab/c", true, nil},
+	{"a/b", "a/b/c/file", true, nil},
 	{"a*/b", "abc/b", true, nil},
 	{"a*/b", "a/c/b", false, nil},
 	{"a*b*c*d*e*/f", "axbxcxdxe/f", true, nil},

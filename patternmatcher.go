@@ -71,7 +71,7 @@ func New(patterns []string) (*PatternMatcher, error) {
 			return nil, err
 		}
 		newp.cleanedPattern = p
-		newp.dirs = strings.Split(p, string(os.PathSeparator))
+		newp.dirCount = strings.Count(p, string(os.PathSeparator)) + 1
 		pm.patterns = append(pm.patterns, newp)
 	}
 	return pm, nil
@@ -106,8 +106,8 @@ func (pm *PatternMatcher) Matches(file string) (bool, error) {
 
 		if !match && parentPath != "." {
 			// Check to see if the pattern matches one of our parent dirs.
-			if len(pattern.dirs) <= len(parentPathDirs) {
-				match, _ = pattern.match(strings.Join(parentPathDirs[:len(pattern.dirs)], string(os.PathSeparator)))
+			if pattern.dirCount <= len(parentPathDirs) {
+				match, _ = pattern.match(strings.Join(parentPathDirs[:pattern.dirCount], string(os.PathSeparator)))
 			}
 		}
 
@@ -279,7 +279,7 @@ func (pm *PatternMatcher) Patterns() []*Pattern {
 // Pattern defines a single regexp used to filter file paths.
 type Pattern struct {
 	cleanedPattern string
-	dirs           []string
+	dirCount       int
 	exclusion      bool
 	compiled       *compiledPattern
 }
