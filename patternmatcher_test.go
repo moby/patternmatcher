@@ -10,6 +10,28 @@ import (
 	"testing"
 )
 
+func TestConcurrentMatches(t *testing.T) {
+	pm, err := New([]string{"**/*.tmp", "!dir/keep.tmp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("MatchesOrParentMatches", func(t *testing.T) {
+		t.Parallel()
+		matched, err := pm.MatchesOrParentMatches("dir/drop.tmp")
+		if err != nil || !matched {
+			t.Errorf("got (%v, %v), want (true, nil)", matched, err)
+		}
+	})
+	t.Run("MatchesUsingParentResults", func(t *testing.T) {
+		t.Parallel()
+		matched, _, err := pm.MatchesUsingParentResults("dir/keep.tmp", MatchInfo{})
+		if err != nil || matched {
+			t.Errorf("got (%v, %v), want (false, nil)", matched, err)
+		}
+	})
+}
+
 func TestWildcardMatches(t *testing.T) {
 	match, _ := Matches("fileutils.go", []string{"*"})
 	if !match {
@@ -513,33 +535,26 @@ func TestCompile(t *testing.T) {
 func testCompile(sl string) func(*testing.T) {
 	return func(t *testing.T) {
 		for _, tt := range compileTests {
-			// Avoid NewPatternMatcher, which has platform-specific behavior
-			pm := &PatternMatcher{
-				patterns: make([]*Pattern, 1),
-			}
 			pattern := path.Clean(tt.pattern)
 			if sl != "/" {
 				pattern = strings.ReplaceAll(pattern, "/", sl)
 			}
-			newp := &Pattern{}
-			newp.cleanedPattern = pattern
-			newp.dirs = strings.Split(pattern, sl)
-			pm.patterns[0] = newp
 
-			if err := pm.patterns[0].compile(sl); err != nil {
+			var compiled compiledPattern
+			if err := compiled.compile(pattern, sl); err != nil {
 				t.Fatalf("Failed to compile pattern %q: %v", pattern, err)
 			}
-			if pm.patterns[0].matchType != tt.matchType {
-				t.Errorf("pattern %q: matchType = %v, want %v", pattern, pm.patterns[0].matchType, tt.matchType)
+			if compiled.matchType != tt.matchType {
+				t.Errorf("pattern %q: matchType = %v, want %v", pattern, compiled.matchType, tt.matchType)
 				continue
 			}
 			if tt.matchType == regexpMatch {
+				want := tt.compiledRegexp
 				if sl == `\` {
-					if pm.patterns[0].regexp.String() != tt.windowsCompiledRegexp {
-						t.Errorf("pattern %q: regexp = %s, want %s", pattern, pm.patterns[0].regexp, tt.windowsCompiledRegexp)
-					}
-				} else if pm.patterns[0].regexp.String() != tt.compiledRegexp {
-					t.Errorf("pattern %q: regexp = %s, want %s", pattern, pm.patterns[0].regexp, tt.compiledRegexp)
+					want = tt.windowsCompiledRegexp
+				}
+				if got := compiled.regexp.String(); got != want {
+					t.Errorf("pattern %q: regexp = %s, want %s", pattern, got, want)
 				}
 			}
 		}
