@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"text/scanner"
 	"unicode/utf8"
 )
@@ -31,7 +32,8 @@ func init() {
 	}
 }
 
-// PatternMatcher allows checking paths against a list of patterns
+// PatternMatcher allows checking paths against a list of patterns.
+// Its matching methods are safe to call concurrently.
 type PatternMatcher struct {
 	patterns   []*Pattern
 	exclusions bool
@@ -50,7 +52,7 @@ func New(patterns []string) (*PatternMatcher, error) {
 			continue
 		}
 		p = filepath.Clean(p)
-		newp := &Pattern{}
+		newp := &Pattern{compiled: &compiledPattern{}}
 		if p[0] == '!' {
 			if len(p) == 1 {
 				return nil, errors.New("illegal exclusion pattern: \"!\"")
@@ -69,7 +71,7 @@ func New(patterns []string) (*PatternMatcher, error) {
 			return nil, err
 		}
 		newp.cleanedPattern = p
-		newp.dirs = strings.Split(p, string(os.PathSeparator))
+		newp.dirCount = strings.Count(p, string(os.PathSeparator)) + 1
 		pm.patterns = append(pm.patterns, newp)
 	}
 	return pm, nil
@@ -79,8 +81,6 @@ func New(patterns []string) (*PatternMatcher, error) {
 // and isn't excluded by any of the subsequent patterns.
 //
 // The "file" argument should be a slash-delimited path.
-//
-// Matches is not safe to call concurrently.
 //
 // Deprecated: This implementation is buggy (it only checks a single parent dir
 // against the pattern) and will be removed soon. Use either
@@ -106,8 +106,8 @@ func (pm *PatternMatcher) Matches(file string) (bool, error) {
 
 		if !match && parentPath != "." {
 			// Check to see if the pattern matches one of our parent dirs.
-			if len(pattern.dirs) <= len(parentPathDirs) {
-				match, _ = pattern.match(strings.Join(parentPathDirs[:len(pattern.dirs)], string(os.PathSeparator)))
+			if pattern.dirCount <= len(parentPathDirs) {
+				match, _ = pattern.match(strings.Join(parentPathDirs[:pattern.dirCount], string(os.PathSeparator)))
 			}
 		}
 
@@ -123,8 +123,6 @@ func (pm *PatternMatcher) Matches(file string) (bool, error) {
 // and isn't excluded by any of the subsequent patterns.
 //
 // The "file" argument should be a slash-delimited path.
-//
-// Matches is not safe to call concurrently.
 func (pm *PatternMatcher) MatchesOrParentMatches(file string) (bool, error) {
 	matched := false
 	file = filepath.FromSlash(file)
@@ -169,8 +167,6 @@ func (pm *PatternMatcher) MatchesOrParentMatches(file string) (bool, error) {
 //
 // The "file" argument should be a slash-delimited path.
 //
-// MatchesUsingParentResult is not safe to call concurrently.
-//
 // Deprecated: this function does behave correctly in some cases (see
 // https://github.com/docker/buildx/issues/850).
 //
@@ -211,8 +207,6 @@ type MatchInfo struct {
 // intermediate results from matching the parent directory.
 //
 // The "file" argument should be a slash-delimited path.
-//
-// MatchesUsingParentResults is not safe to call concurrently.
 func (pm *PatternMatcher) MatchesUsingParentResults(file string, parentMatchInfo MatchInfo) (bool, MatchInfo, error) {
 	parentMatched := parentMatchInfo.parentMatched
 	if len(parentMatched) != 0 && len(parentMatched) != len(pm.patterns) {
@@ -276,18 +270,25 @@ func (pm *PatternMatcher) Exclusions() bool {
 	return pm.exclusions
 }
 
-// Patterns returns array of active patterns
+// Patterns returns the active patterns. Callers must not modify the returned
+// slice or its elements while the matcher is in use.
 func (pm *PatternMatcher) Patterns() []*Pattern {
 	return pm.patterns
 }
 
 // Pattern defines a single regexp used to filter file paths.
 type Pattern struct {
-	matchType      matchType
 	cleanedPattern string
-	dirs           []string
-	regexp         *regexp.Regexp
+	dirCount       int
 	exclusion      bool
+	compiled       *compiledPattern
+}
+
+// Copies of a Pattern share the result of lazy compilation.
+type compiledPattern struct {
+	once      sync.Once
+	matchType matchType
+	regexp    *regexp.Regexp
 }
 
 type matchType int
@@ -310,13 +311,13 @@ func (p *Pattern) Exclusion() bool {
 }
 
 func (p *Pattern) match(path string) (bool, error) {
-	if p.matchType == unknownMatch {
-		if err := p.compile(string(os.PathSeparator)); err != nil {
-			return false, filepath.ErrBadPattern
-		}
-	}
+	c := p.compiled
+	c.once.Do(func() {
+		// A compile error leaves matchType at unknownMatch.
+		_ = c.compile(p.cleanedPattern, string(os.PathSeparator))
+	})
 
-	switch p.matchType {
+	switch c.matchType {
 	case exactMatch:
 		return path == p.cleanedPattern, nil
 	case prefixMatch:
@@ -331,10 +332,7 @@ func (p *Pattern) match(path string) (bool, error) {
 		// **/foo matches "foo"
 		return suffix[0] == os.PathSeparator && path == suffix[1:], nil
 	case regexpMatch:
-		if p.regexp == nil {
-			return false, filepath.ErrBadPattern
-		}
-		return p.regexp.MatchString(path), nil
+		return c.regexp.MatchString(path), nil
 	case unknownMatch:
 		return false, filepath.ErrBadPattern
 	default:
@@ -342,10 +340,9 @@ func (p *Pattern) match(path string) (bool, error) {
 	}
 }
 
-func (p *Pattern) compile(sl string) error {
+func (c *compiledPattern) compile(pattern, sl string) error {
 	regStr := "^"
 	detectedType := exactMatch // assume exact match
-	pattern := p.cleanedPattern
 	// Go through the pattern and convert it to a regexp.
 	// We use a scanner so we can support utf-8 chars.
 	var scan scanner.Scanner
@@ -433,9 +430,9 @@ func (p *Pattern) compile(sl string) error {
 			return err
 		}
 
-		p.regexp = re
+		c.regexp = re
 	}
-	p.matchType = detectedType
+	c.matchType = detectedType
 	return nil
 }
 
