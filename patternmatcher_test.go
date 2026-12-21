@@ -575,3 +575,19 @@ func TestMatchesOrParentMatchesMalformedPatternDoesNotPanicOnRepeatedCall(t *tes
 		t.Fatalf("expected %v on second call, got %v", filepath.ErrBadPattern, err)
 	}
 }
+
+func TestExclusionPatternsAreCleaned(t *testing.T) {
+	for _, exclusion := range []string{"!./foo", "!foo/", "!foo/.", "!bar/../foo", "!./foo/"} {
+		pm, err := New([]string{"foo", exclusion})
+		if err != nil {
+			t.Fatalf("%q: %v", exclusion, err)
+		}
+		matched, err := pm.MatchesOrParentMatches("foo")
+		if err != nil {
+			t.Fatalf("%q: %v", exclusion, err)
+		}
+		if matched {
+			t.Errorf("%q should exclude %q", exclusion, "foo")
+		}
+	}
+}

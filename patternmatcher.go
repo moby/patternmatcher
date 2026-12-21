@@ -49,7 +49,6 @@ func New(patterns []string) (*PatternMatcher, error) {
 		if p == "" {
 			continue
 		}
-		p = filepath.Clean(p)
 		newp := &Pattern{}
 		if p[0] == '!' {
 			if len(p) == 1 {
@@ -59,6 +58,9 @@ func New(patterns []string) (*PatternMatcher, error) {
 			p = p[1:]
 			pm.exclusions = true
 		}
+		// Clean after stripping the exclusion prefix, so that patterns
+		// like "!./foo" are normalised the same way as "./foo".
+		p = filepath.Clean(p)
 		// Do some syntax checking on the pattern.
 		// filepath's Match() has some really weird rules that are inconsistent
 		// so instead of trying to dup their logic, just call Match() for its
